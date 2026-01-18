@@ -1,7 +1,35 @@
 #include <ncurses.h>
 #include <vector>
+#include <chrono>
+
 #include "ui/window.hpp"
 #include "layout/layout.hpp"
+#include "commands/command_registry.hpp"
+
+
+constexpr const char* GAME_VERSION = "0.0.1";
+void register_commands(CommandRegistry&);
+auto start_time = std::chrono::steady_clock::now();
+
+// This will be moved to GameState upon creation...
+std::string current_room_id = "archive_hall";
+
+
+std::string format_uptime(std::chrono::steady_clock::time_point start)
+{
+    using namespace std::chrono;
+
+    auto elapsed = duration_cast<seconds>(steady_clock::now() - start);
+
+    int h = elapsed.count() / 3600;
+    int m = (elapsed.count() % 3600) / 60;
+    int s = elapsed.count() % 60;
+
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, m, s);
+    
+    return buf;
+}
 
 
 int main()
@@ -60,13 +88,30 @@ int main()
     map.refresh();
     stats.refresh();
 
+    // Setup the game log, chat log, and other context info that needs
+    // to be passed throughout the gamespace.
     std::vector<std::string> game_log;
+    std::vector<std::string> chat_log;
     std::string input;
 
+    CommandRegistry registry;
+    register_commands(registry);
+    CommandRegistry::CommandContext cmd_ctx;
+
+    cmd_ctx.current_room_id = current_room_id;
+    cmd_ctx.game_log = &game_log;
+    cmd_ctx.chat_log = &chat_log;
+
     // Temporary Main loop...
-    int ch{};
-    while((ch = getch()) != 'q')
+    timeout(100);
+
+    while(true)
     {
+        int ch = getch();
+
+        if (ch == 'q')
+            break;
+
         if (ch == KEY_BACKSPACE || ch == 127)
         {
             if (!input.empty())
@@ -76,33 +121,52 @@ int main()
         }
         else if (ch == '\n')
         {
-            if (!input.empty())
-                game_log.push_back(">> " + input);
-
+            registry.execute_line(input, cmd_ctx);
             input.clear();
         }
-        else if (isprint(ch))
+        else if (ch != ERR && isprint(ch))
         {
             input.push_back(static_cast<char>(ch));
         }
 
+        // Game segment of the main
         game.clear();
         game.draw();
 
         int log_y = 1;
         int max_log_lines = input_y - 1;
 
-        int start = game_log.size() > max_log_lines ? game_log.size() - max_log_lines : 0;
+        int gl_start = game_log.size() > max_log_lines ? game_log.size() - max_log_lines : 0;
 
-        for (int i = start; i < game_log.size(); ++i)
+        for (int i = gl_start; i < game_log.size(); ++i)
         {
             game.print(log_y++, 2, game_log[i]);
         }
 
-        game.print(input_y, 2, "$ " + input);
+        std::string input_prompt = "[v" + std::string(GAME_VERSION) + " | up " + format_uptime(start_time) + "] $ ";
+        std::string display = input;
+
+        game.print(input_y, 2, input_prompt + display + "_");
         game.refresh();
+
+        // Chat segment of the main
+        chat.clear();
+        chat.draw();
+
+        int chat_y = 1;
+        int max_chat_lines = chat.height() - 2;
+
+        int chat_start = chat_log.size() > max_chat_lines ? chat_log.size() - max_chat_lines : 0;
+
+        for (int i = chat_start; i < chat_log.size(); ++i)
+        {
+            chat.print(chat_y++, 2, chat_log[i]);
+        }
+
+        chat.refresh();
     }
 
-    endwin();                   // End curses mode
+    // End ncurses...
+    endwin();
     return 0;
 }
